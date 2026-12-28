@@ -1,13 +1,13 @@
 [build-system]
-requires = ["setuptools>=61.0"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "sim-cinema-kit"
-version = "0.1.0"
+version = "0.2.0"
 description = "Turn physics simulations into crisp showreels with deterministic frame mapping, data-driven foley, and interactive HTML storyboards."
 readme = "README.md"
-license = {text = "MIT"}
+license = "MIT"
 requires-python = ">=3.10"
 authors = [{name = "Krist21a"}]
 dependencies = [
@@ -17,6 +17,23 @@ dependencies = [
     "imageio-ffmpeg>=0.4.9",
 ]
 
+[project.scripts]
+sim-cinema = "sim_cinema.style:main"
+
+[project.optional-dependencies]
+sim = ["mujoco>=3.2,<4"]
+
+[tool.setuptools.packages.find]
+include = ["sim_cinema", "sim_cinema.*"]
+namespaces = false
+
 [project.urls]
 Homepage = "https://github.com/Krist21a/sim-cinema-kit"
 Showcase = "https://krist21a.github.io/reel.html"
+
+[tool.ruff]
+target-version = "py310"
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "I"]

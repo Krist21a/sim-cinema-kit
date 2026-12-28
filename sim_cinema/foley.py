@@ -1,21 +1,24 @@
 """Data-driven foley & beat-anchored audio mixer for simulation showreels."""
+
 from __future__ import annotations
 
 import csv
 from pathlib import Path
-from typing import Callable, Sequence
+from typing import Callable, NamedTuple, Sequence
 
 import numpy as np
 from scipy.io.wavfile import write as wav_write
 from scipy.ndimage import maximum_filter1d
-from scipy.signal import butter, sosfilt, sosfiltfilt
+from scipy.signal import butter, sosfiltfilt
 
 
 def db_to_lin(db: float) -> float:
     return 10.0 ** (db / 20.0)
 
 
-def fade_stereo(x: np.ndarray, sr: int, fade_in: float = 0.01, fade_out: float = 0.05) -> np.ndarray:
+def fade_stereo(
+    x: np.ndarray, sr: int, fade_in: float = 0.01, fade_out: float = 0.05
+) -> np.ndarray:
     out = x.copy()
     for arr, k in ((out, round(fade_in * sr)), (out[::-1], round(fade_out * sr))):
         if k > 0:
@@ -25,33 +28,68 @@ def fade_stereo(x: np.ndarray, sr: int, fade_in: float = 0.01, fade_out: float =
     return out
 
 
+class Contact(NamedTuple):
+    step: int
+    peak: float
+    channel: int
+
+
+def contact_edges(forces, *, threshold=12.0, sample_rate=None, peak_s=0.005):
+    """All upward force crossings, with no aesthetic filtering.
+
+    Input is in N, sample_rate in Hz. Without a rate use the crossing value.
+    With a rate, measure a local peak, stopping when contact drops out.
+    """
+    a = np.asarray(forces, dtype=float)
+    if a.ndim == 1:
+        a = a[:, None]
+    if a.ndim != 2 or not np.isfinite(a).all() or not np.isfinite(threshold):
+        raise ValueError("Expected finite force data (T, contacts) and threshold")
+    if peak_s < 0 or (
+        sample_rate is not None and (not np.isfinite(sample_rate) or sample_rate <= 0)
+    ):
+        raise ValueError("Invalid peak duration or sampling rate")
+    width = max(1, round(peak_s * sample_rate)) if sample_rate is not None else 1
+    out = []
+    for i, c in np.argwhere((a[1:] > threshold) & (a[:-1] <= threshold)):
+        i = int(i) + 1
+        region = a[i : i + width, c]
+        ends = np.flatnonzero(region <= threshold)
+        if ends.size:
+            region = region[: ends[0]]
+        out.append(Contact(i, float(region.max()), int(c)))
+    return out
+
+
 def detect_contact_events(
     forces: np.ndarray,
     time_map: Callable[[int], float],
     threshold: float = 12.0,
     min_gap_s: float = 0.14,
+    *,
+    sample_rate: float | None = None,
+    peak_s: float = 0.005,
+    cooldown: str = "channel",
 ) -> list[tuple[float, float, int]]:
-    """Detect rising-edge contact events from a (T, N_contacts) normal-force array.
+    """Map raw edges to (movie seconds, peak N, channel), then optionally thin.
 
-    Returns sorted tuples of (movie_time_s, peak_force, contact_index).
+    The default gap is per channel in movie seconds. Use min_gap_s=0 to
+    preserve every edge or cooldown="global" for a shared mixing gap.
     """
-    if forces.ndim == 1:
-        forces = forces[:, None]
-    raw: list[tuple[float, float, int]] = []
-    for ch in range(forces.shape[1]):
-        data = forces[:, ch]
-        edges = np.where((data[1:] > threshold) & (data[:-1] <= threshold))[0] + 1
-        for idx in edges:
-            prev_max = float(np.max(data[max(0, idx - 6) : idx])) if idx > 0 else 0.0
-            if prev_max < threshold * 3.0:
-                peak = float(np.max(data[idx : idx + 9]))
-                raw.append((float(time_map(int(idx))), peak, ch))
-    events: list[tuple[float, float, int]] = []
-    last_t = -1e9
-    for item in sorted(raw, key=lambda r: r[0]):
-        if item[0] - last_t >= min_gap_s:
-            events.append(item)
-            last_t = item[0]
+    if cooldown not in ("global", "channel") or min_gap_s < 0:
+        raise ValueError("Expected channel/global cooldown and a nonnegative gap")
+    raw = contact_edges(forces, threshold=threshold, sample_rate=sample_rate, peak_s=peak_s)
+    mapped = sorted(((float(time_map(i)), peak, c) for i, peak, c in raw), key=lambda x: x[0])
+    events = []
+    last = {}
+    for event in mapped:
+        time, _, channel = event
+        key = channel if cooldown == "channel" else None
+        if not np.isfinite(time):
+            raise ValueError("Non-finite event time")
+        if time - last.get(key, -np.inf) >= min_gap_s - 1e-12:
+            events.append(event)
+            last[key] = time
     return events
 
 
@@ -80,7 +118,9 @@ class AudioMixer:
     def _idx(self, t_s: float) -> int:
         return round(t_s * self.sr)
 
-    def place(self, bus: np.ndarray, t_s: float, clip: np.ndarray, gain_db: float = 0.0, pan: float = 0.0) -> None:
+    def place(
+        self, bus: np.ndarray, t_s: float, clip: np.ndarray, gain_db: float = 0.0, pan: float = 0.0
+    ) -> None:
         a = self._idx(t_s)
         b = min(a + len(clip), len(bus))
         i = max(0, a)
@@ -89,9 +129,20 @@ class AudioMixer:
         pan_vec = np.array([1.0 - max(0.0, pan), 1.0 + min(0.0, pan)], dtype=np.float32)
         bus[i:b] += clip[i - a : b - a] * db_to_lin(gain_db) * pan_vec
 
-    def place_contact(self, t_s: float, clip: np.ndarray, gain_db: float = -4.0, pan: float = 0.0, tag: str = "contact") -> None:
+    def place_contact(
+        self,
+        t_s: float,
+        clip: np.ndarray,
+        gain_db: float = -4.0,
+        pan: float = 0.0,
+        tag: str = "contact",
+    ) -> None:
         """Layer a mechanical contact click with subtle stereo early reflections."""
-        for dt, loss, pos in ((0.0, 0.0, pan), (0.043, 16.0, -0.2 * pan), (0.118, 23.0, -0.5 * pan)):
+        for dt, loss, pos in (
+            (0.0, 0.0, pan),
+            (0.043, 16.0, -0.2 * pan),
+            (0.118, 23.0, -0.5 * pan),
+        ):
             self.place(self.room, t_s + dt, clip, gain_db - loss, pos)
         self.cues.append((round(t_s, 6), tag, round(gain_db, 2)))
 
@@ -101,7 +152,14 @@ class AudioMixer:
         env = np.interp(np.arange(self.n_samples) / self.sr, z[:, 0], z[:, 1])
         self.music *= (10.0 ** (env / 20.0)).astype(np.float32)[:, None]
 
-    def hush(self, t_s: float, duck_db: float = -12.0, before: float = 0.16, hold: float = 0.04, release: float = 0.20) -> None:
+    def hush(
+        self,
+        t_s: float,
+        duck_db: float = -12.0,
+        before: float = 0.16,
+        hold: float = 0.04,
+        release: float = 0.20,
+    ) -> None:
         """Create a dramatic momentary 'breath' in the score right before a critical physical contact."""
         start = max(0, self._idx(t_s - before))
         end = min(self.n_samples, self._idx(t_s + hold + release))
@@ -115,7 +173,13 @@ class AudioMixer:
         ).astype(np.float32)
         self.music[start:end] *= env[:, None]
 
-    def render_wav(self, out_wav: str | Path, master_gain: float = 1.0, ceiling: float = 0.78, cue_csv: str | Path | None = None) -> Path:
+    def render_wav(
+        self,
+        out_wav: str | Path,
+        master_gain: float = 1.0,
+        ceiling: float = 0.78,
+        cue_csv: str | Path | None = None,
+    ) -> Path:
         out_path = Path(out_wav)
         out_path.parent.mkdir(parents=True, exist_ok=True)
         y = fade_stereo((self.music + self.room) * master_gain, self.sr, 0.012, 0.30)

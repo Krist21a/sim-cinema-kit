@@ -8,3 +8,7 @@ examples/out/
 *.mp4
 !assets/*.gif
 .DS_Store
+.venv/
+.ruff_cache/
+examples/real_contact/out/
+*.blend[0-9]*

@@ -1,0 +1,22 @@
+<mujoco model="Twin impact">
+  <compiler angle="radian"/>
+  <option timestep="0.0005" integrator="implicitfast"/>
+  <default>
+    <joint type="hinge" axis="0 1 0" damping="0.0005"/>
+    <geom solref="0.003 0.24" solimp="0.95 0.99 0.001" friction="0.12 0.001 0.0001"/>
+  </default>
+  <worldbody>
+    <geom name="anvil" type="box" pos="0 0 0.105" size="0.036 0.047 0.061"/>
+    <body name="left" pos="-0.080 0 0.105">
+      <joint name="left_hinge" pos="0 0 0.3"/>
+      <geom name="left_bob" type="sphere" size="0.045" mass="0.21"/>
+    </body>
+    <body name="right" pos="0.080 0 0.105">
+      <joint name="right_hinge" pos="0 0 0.3"/>
+      <geom name="right_bob" type="sphere" size="0.045" mass="0.21"/>
+    </body>
+  </worldbody>
+  <keyframe>
+    <key name="release" qpos="0.86 -0.78" qvel="0 -0.9"/>
+  </keyframe>
+</mujoco>
