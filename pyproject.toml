@@ -1,0 +1,22 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "sim-cinema-kit"
+version = "0.1.0"
+description = "Turn physics simulations into crisp showreels with deterministic frame mapping, data-driven foley, and interactive HTML storyboards."
+readme = "README.md"
+license = {text = "MIT"}
+requires-python = ">=3.10"
+authors = [{name = "Krist21a"}]
+dependencies = [
+    "numpy>=1.24",
+    "scipy>=1.10",
+    "Pillow>=10.0",
+    "imageio-ffmpeg>=0.4.9",
+]
+
+[project.urls]
+Homepage = "https://github.com/Krist21a/sim-cinema-kit"
+Showcase = "https://krist21a.github.io/reel.html"
